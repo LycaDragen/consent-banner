@@ -276,8 +276,8 @@ Cualquier enlace o botón con `data-consent-open` reabre el banner, por ejemplo 
 
 **Cómo funciona ahora:**
 - Antes de que elija, nada opcional carga. Cerrar con la X sin marcar nada cuenta como rechazo.
-- Los switches no mandan nada hasta que confirma con un botón.
-- La elección se guarda con fecha y se vuelve a preguntar a los 12 meses (`consentMaxAgeDays` en la configuración). También se vuelve a preguntar a quien eligió con la versión anterior del banner, porque esa versión daba el consentimiento por hecho.
+- Los switches no mandan nada hasta que confirma con un botón. Antes, mover un switch mandaba un `update` a GTM aunque el visitante no confirmara; ahora GTM recibe un solo `update` con la elección final (las mismas 7 claves de Consent Mode de siempre).
+- La elección se guarda con fecha y se vuelve a preguntar a los 12 meses (`consentMaxAgeDays` en la configuración). Las elecciones guardadas con la versión anterior del banner se conservan (se hicieron con un botón) y desde la actualización cuentan los 12 meses.
 - Si alguien retira una categoría que había aceptado, se borran las cookies conocidas de esa categoría (`_ga`, `_gid`, `_hj*`, `_fbp`, `_fbc`, `_gcl_*`) y la página se recarga para descargar los scripts.
 
 ---

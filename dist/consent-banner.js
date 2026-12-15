@@ -145,7 +145,7 @@
   //   <script type="text/plain" data-consent-category="marketing" src="..."></script>
   //   <template data-consent-category="statistics"> ...snippet completo... </template>
   const STORAGE_KEY = "userPreferences";
-  const CONSENT_VERSION = 2; // las elecciones guardadas sin versión se hicieron con el aviso implícito: se vuelve a preguntar
+  const CONSENT_VERSION = 2;
   const CATEGORIES = ["preferences", "statistics", "marketing"];
   const MAX_AGE_DAYS = Number(config.consentMaxAgeDays) > 0 ? Number(config.consentMaxAgeDays) : 365;
   const KNOWN_COOKIES = {
@@ -162,13 +162,22 @@
     if (!raw) return null;
     let prefs;
     try { prefs = JSON.parse(raw); } catch (e) { return null; }
-    if (!prefs || prefs.version !== CONSENT_VERSION || typeof prefs.timestamp !== "number") return null;
-    if (Date.now() - prefs.timestamp > MAX_AGE_DAYS * 86400000) return null;
-    return {
+    if (!prefs || typeof prefs !== "object") return null;
+    // Formato anterior ({preferences, statistics, marketing} sin versión): esa elección se hizo con un botón,
+    // así que se conserva y se guarda con la fecha de hoy (desde aquí cuentan los 12 meses).
+    const legacy = prefs.version === undefined &&
+      ("preferences" in prefs || "statistics" in prefs || "marketing" in prefs);
+    if (!legacy) {
+      if (prefs.version !== CONSENT_VERSION || typeof prefs.timestamp !== "number") return null;
+      if (Date.now() - prefs.timestamp > MAX_AGE_DAYS * 86400000) return null;
+    }
+    const consent = {
       preferences: prefs.preferences === true,
       statistics: prefs.statistics === true,
       marketing: prefs.marketing === true
     };
+    if (legacy) saveConsent(consent);
+    return consent;
   }
 
   function saveConsent(consent) {
