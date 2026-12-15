@@ -1,6 +1,6 @@
 // Aqui puedes cambiar la configuración del banner
 window.ConsentBannerConfig = {
-    text: "We use cookies to enhance your experience. By continuing to visit this site you agree to our use of cookies.",
+    text: "We would like to use optional cookies for preferences, statistics and marketing. They stay off unless you allow them, and you can change your choice at any time from the cookie icon.",
     image: "./img/cookie_100.png", // Ruta de la imagen del banner, se mostrara a 50px pero se recomienda colocar de 100-200px
     
     colors: {

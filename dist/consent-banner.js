@@ -2,7 +2,7 @@
 
   // --- Configuración por defecto ---
   const consentConfig = {
-    text: "We use cookies to enhance your experience. By continuing to visit this site you agree to our use of cookies.",
+    text: "We would like to use optional cookies for preferences, statistics and marketing. They stay off unless you allow them, and you can change your choice at any time from the cookie icon.",
     image: "./img/cookie_100.png",
     colors: {
       // Banner
@@ -140,29 +140,177 @@
   const statisticsCheckbox = document.getElementById("statisticsCheckbox");
   const marketingCheckbox = document.getElementById("marketingCheckbox");
 
-  // --- integración con GTM ---
-  // This function updates consent when user makes choices
-  function updateConsentToGTM() {
-    // Get current checkbox states
-    const prefsChecked = preferencesCheckbox ? preferencesCheckbox.checked : false;
-    const statsChecked = statisticsCheckbox ? statisticsCheckbox.checked : false;
-    const marketingChecked = marketingCheckbox ? marketingCheckbox.checked : false;
-    
-    // Build consent object based on checkbox states
-    // Necessary cookies (security_storage and functionality_storage) are always granted
-    const consents = {
-      functionality_storage: "granted",  // Always granted (Necessary)
-      security_storage: "granted",        // Always granted (Necessary)
-      personalization_storage: prefsChecked ? "granted" : "denied",  // Only Preferences controls this
-      analytics_storage: statsChecked ? "granted" : "denied",         // Only Statistics controls this
-      ad_storage: marketingChecked ? "granted" : "denied",           // Only Marketing controls this
-      ad_personalization: marketingChecked ? "granted" : "denied",   // Only Marketing controls this
-      ad_user_data: marketingChecked ? "granted" : "denied",         // Only Marketing controls this
+  // --- Consentimiento: guardado, bloqueo de scripts y API ---
+  // Los scripts opcionales quedan inertes hasta que el visitante acepta su categoría:
+  //   <script type="text/plain" data-consent-category="marketing" src="..."></script>
+  //   <template data-consent-category="statistics"> ...snippet completo... </template>
+  const STORAGE_KEY = "userPreferences";
+  const CONSENT_VERSION = 2;
+  const CATEGORIES = ["preferences", "statistics", "marketing"];
+  const MAX_AGE_DAYS = Number(config.consentMaxAgeDays) > 0 ? Number(config.consentMaxAgeDays) : 365;
+  const KNOWN_COOKIES = {
+    statistics: [/^_ga($|_)/, /^_gid$/, /^_gat/, /^_hj/],
+    marketing: [/^_fbp$/, /^_fbc$/, /^_gcl_/]
+  };
+
+  let currentConsent = null; // null = el visitante todavía no decide
+  const consentListeners = [];
+
+  function readStoredConsent() {
+    let raw = null;
+    try { raw = window.localStorage.getItem(STORAGE_KEY); } catch (e) { return null; }
+    if (!raw) return null;
+    let prefs;
+    try { prefs = JSON.parse(raw); } catch (e) { return null; }
+    if (!prefs || typeof prefs !== "object") return null;
+    // Formato anterior ({preferences, statistics, marketing} sin versión): esa elección se hizo con un botón,
+    // así que se conserva y se guarda con la fecha de hoy (desde aquí cuentan los 12 meses).
+    const legacy = prefs.version === undefined &&
+      ("preferences" in prefs || "statistics" in prefs || "marketing" in prefs);
+    if (!legacy) {
+      if (prefs.version !== CONSENT_VERSION || typeof prefs.timestamp !== "number") return null;
+      if (Date.now() - prefs.timestamp > MAX_AGE_DAYS * 86400000) return null;
+    }
+    const consent = {
+      preferences: prefs.preferences === true,
+      statistics: prefs.statistics === true,
+      marketing: prefs.marketing === true
     };
-    
-    // Send consent update command using gtag
-    // This automatically triggers the "Consent Update" event in GTM
-    gtag('consent', 'update', consents);
+    if (legacy) saveConsent(consent);
+    return consent;
+  }
+
+  function saveConsent(consent) {
+    const record = Object.assign({ version: CONSENT_VERSION, timestamp: Date.now() }, consent);
+    try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(record)); } catch (e) {}
+  }
+
+  function hasConsent(category) {
+    if (category === "necessary") return true;
+    return !!(currentConsent && currentConsent[category] === true);
+  }
+
+  function categoryOf(el) {
+    return (el.getAttribute("data-consent-category") || "").trim().toLowerCase();
+  }
+
+  // Un <script> solo corre si se crea de nuevo; copiarlo o moverlo no basta
+  function makeRunnableScript(old, wasBlocked) {
+    const s = document.createElement("script");
+    Array.prototype.forEach.call(old.attributes, function (attr) {
+      if (wasBlocked && (attr.name === "type" || attr.name === "data-type" || attr.name === "data-consent-category")) return;
+      s.setAttribute(attr.name, attr.value);
+    });
+    if (wasBlocked && old.getAttribute("data-type")) s.setAttribute("type", old.getAttribute("data-type"));
+    if (old.nonce) s.nonce = old.nonce;
+    if (old.src && !old.hasAttribute("async")) s.async = false; // respeta el orden entre scripts externos
+    s.text = old.text;
+    return s;
+  }
+
+  function activateBlockedContent() {
+    document.querySelectorAll('script[type="text/plain"][data-consent-category]').forEach(function (old) {
+      if (!hasConsent(categoryOf(old))) return;
+      old.parentNode.replaceChild(makeRunnableScript(old, true), old);
+    });
+    document.querySelectorAll("template[data-consent-category]").forEach(function (tpl) {
+      if (!hasConsent(categoryOf(tpl))) return;
+      const fragment = tpl.content.cloneNode(true);
+      fragment.querySelectorAll("script").forEach(function (old) {
+        old.parentNode.replaceChild(makeRunnableScript(old, false), old);
+      });
+      tpl.parentNode.replaceChild(fragment, tpl);
+    });
+  }
+
+  function deleteKnownCookies(category) {
+    const patterns = KNOWN_COOKIES[category] || [];
+    const hostParts = window.location.hostname.split(".");
+    document.cookie.split(";").forEach(function (pair) {
+      const name = pair.split("=")[0].trim();
+      if (!name || !patterns.some(function (p) { return p.test(name); })) return;
+      document.cookie = name + "=; Max-Age=0; path=/";
+      for (let i = 0; i < hostParts.length - 1; i++) {
+        document.cookie = name + "=; Max-Age=0; path=/; domain=" + hostParts.slice(i).join(".");
+      }
+    });
+  }
+
+  function notifyConsent() {
+    window.dataLayer = window.dataLayer || [];
+    window.dataLayer.push({
+      event: "consent_banner_update",
+      consent_preferences: hasConsent("preferences"),
+      consent_statistics: hasConsent("statistics"),
+      consent_marketing: hasConsent("marketing")
+    });
+    for (let i = consentListeners.length - 1; i >= 0; i--) {
+      const listener = consentListeners[i];
+      if (hasConsent(listener.category)) {
+        consentListeners.splice(i, 1);
+        try { listener.callback(); } catch (e) {}
+      }
+    }
+  }
+
+  // Aplica una decisión: Consent Mode, scripts bloqueados, evento y, si retiró algo, limpieza
+  function applyConsent(next, isNewDecision) {
+    const previous = currentConsent;
+    currentConsent = {
+      preferences: next.preferences === true,
+      statistics: next.statistics === true,
+      marketing: next.marketing === true
+    };
+    updateConsentToGTM();
+    activateBlockedContent();
+    notifyConsent();
+    if (isNewDecision && previous) {
+      const revoked = CATEGORIES.filter(function (c) { return previous[c] && !currentConsent[c]; });
+      if (revoked.length) {
+        // lo que ya cargó no se puede descargar: se borran sus cookies conocidas y se recarga
+        revoked.forEach(deleteKnownCookies);
+        window.location.reload();
+      }
+    }
+  }
+
+  window.ConsentBanner = {
+    open: function () { if (consentBanner) showBanner(); },
+    hasConsent: hasConsent,
+    getConsent: function () { return currentConsent ? Object.assign({}, currentConsent) : null; },
+    onConsent: function (category, callback) {
+      if (typeof callback !== "function") return;
+      if (hasConsent(category)) { callback(); return; }
+      consentListeners.push({ category: category, callback: callback });
+    }
+  };
+
+  // Cualquier enlace o botón con data-consent-open reabre el banner (p. ej. "Configurar cookies" en el footer)
+  document.addEventListener("click", function (e) {
+    const trigger = e.target && e.target.closest ? e.target.closest("[data-consent-open]") : null;
+    if (trigger) {
+      e.preventDefault();
+      window.ConsentBanner.open();
+    }
+  });
+
+  // --- integración con GTM (Google Consent Mode) ---
+  // Solo se llama cuando el visitante ya decidió; antes rige el 'default' denegado del <head>
+  function updateConsentToGTM() {
+    if (!currentConsent) return;
+    window.dataLayer = window.dataLayer || [];
+    if (typeof window.gtag !== "function") {
+      window.gtag = function () { window.dataLayer.push(arguments); };
+    }
+    window.gtag('consent', 'update', {
+      functionality_storage: "granted",  // Necesarias: siempre
+      security_storage: "granted",       // Necesarias: siempre
+      personalization_storage: currentConsent.preferences ? "granted" : "denied",
+      analytics_storage: currentConsent.statistics ? "granted" : "denied",
+      ad_storage: currentConsent.marketing ? "granted" : "denied",
+      ad_personalization: currentConsent.marketing ? "granted" : "denied",
+      ad_user_data: currentConsent.marketing ? "granted" : "denied"
+    });
   }
 
   // --- apply config to CSS variables and inline values ---
@@ -226,59 +374,53 @@
     minimizedIcon.style.display = "none";
   }
 
-  function closeBanner() {
-    savePreferences();
-    updateConsentToGTM();
+  function hideBanner() {
     consentBanner.classList.add("hidden");
     consentOverlay.style.display = "none";
     minimizedIcon.style.display = config.showMinimizedIcon ? "block" : "none";
   }
 
+  function setSwitches(consent) {
+    preferencesCheckbox.checked = !!(consent && consent.preferences);
+    statisticsCheckbox.checked = !!(consent && consent.statistics);
+    marketingCheckbox.checked = !!(consent && consent.marketing);
+  }
+
+  // Guarda lo que marcan los switches. Cerrar con la X sin marcar nada equivale a rechazar.
+  function closeBanner() {
+    const choice = {
+      preferences: preferencesCheckbox.checked,
+      statistics: statisticsCheckbox.checked,
+      marketing: marketingCheckbox.checked
+    };
+    saveConsent(choice);
+    hideBanner();
+    applyConsent(choice, true);
+  }
+
   function denyAll() {
-    preferencesCheckbox.checked = false;
-    statisticsCheckbox.checked = false;
-    marketingCheckbox.checked = false;
+    setSwitches(null);
     closeBanner();
   }
 
   function allowSelection() {
-    preferencesCheckbox.disabled = false;
-    statisticsCheckbox.disabled = false;
-    marketingCheckbox.disabled = false;
     closeBanner();
   }
 
   function allowAll() {
-    preferencesCheckbox.checked = true;
-    statisticsCheckbox.checked = true;
-    marketingCheckbox.checked = true;
-    preferencesCheckbox.disabled = false;
-    statisticsCheckbox.disabled = false;
-    marketingCheckbox.disabled = false;
+    setSwitches({ preferences: true, statistics: true, marketing: true });
     closeBanner();
   }
 
-  function savePreferences() {
-    const prefs = {
-      preferences: preferencesCheckbox.checked,
-      statistics: statisticsCheckbox.checked,
-      marketing: marketingCheckbox.checked,
-    };
-    localStorage.setItem("userPreferences", JSON.stringify(prefs));
-  }
-
   function loadPreferences() {
-    const saved = localStorage.getItem("userPreferences");
-    if(saved){
-      const prefs = JSON.parse(saved);
-      preferencesCheckbox.checked = prefs.preferences;
-      statisticsCheckbox.checked = prefs.statistics;
-      marketingCheckbox.checked = prefs.marketing;
-      consentBanner.classList.add("hidden");
-      consentOverlay.style.display = "none";
-      minimizedIcon.style.display = config.showMinimizedIcon ? "block" : "none";
-      updateConsentToGTM();
+    const stored = readStoredConsent();
+    if (stored) {
+      setSwitches(stored);
+      hideBanner();
+      applyConsent(stored, false);
     } else {
+      // sin decisión válida: todo apagado hasta que elija
+      setSwitches(null);
       showBanner();
     }
   }
@@ -291,9 +433,6 @@
   if (allowSelectionBtn) allowSelectionBtn.addEventListener("click", allowSelection);
   if (allowAllBtn) allowAllBtn.addEventListener("click", allowAll);
 
-  if (preferencesCheckbox) preferencesCheckbox.addEventListener("change", updateConsentToGTM);
-  if (statisticsCheckbox) statisticsCheckbox.addEventListener("change", updateConsentToGTM);
-  if (marketingCheckbox) marketingCheckbox.addEventListener("change", updateConsentToGTM);
 
   // --- Statistics/Marketing button tracking ---
   const statsMarketingBtn = document.getElementById("statistics-marketing-button");
@@ -319,10 +458,15 @@
   }
 
   // --- Inicializar ---
-  document.addEventListener("DOMContentLoaded", () => {
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => {
+      applyConfig();
+      loadPreferences();
+    });
+  } else {
     applyConfig();
     loadPreferences();
-  });
+  }
 
   window.WPConsentBannerInit = function(){
     try {
