@@ -26,6 +26,14 @@
   
   <!-- Google Tag Manager -->
   <!-- Fin Google Tag Manager -->
+
+  <!-- Ejemplos de scripts bloqueados hasta que el visitante acepte su categoría -->
+  <script type="text/plain" data-consent-category="statistics">
+    console.log('Demo: script de Statistics activado');
+  </script>
+  <template data-consent-category="marketing">
+    <script>console.log('Demo: snippet de Marketing (p. ej. Meta Pixel) activado');</script>
+  </template>
 </head>
 <body>
   <!-- Google Tag Manager (noscript) -->
@@ -39,6 +47,8 @@
     Hacer Clic Aquí
   </button>
 </div>
+
+<p><a href="#" data-consent-open>Configurar cookies</a></p>
 
 <script src="src/config.js"></script>
 <script src="dist/consent-banner.js"></script>
